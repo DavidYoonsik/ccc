@@ -26,17 +26,22 @@ git clone -b flow-local-agent https://github.com/DavidYoonsik/ccc.git flow-local
 cd flow-local-agent
 ```
 
-macOS 또는 Windows (Node):
+macOS (터미널):
 
 ```bash
-node flow_local_agent.js install --server <서버 주소> --token <내 토큰>
+sh flow_local_agent_setup.sh install --server <서버 주소> --token <내 토큰>
 ```
 
-macOS (Node가 없을 때):
+Windows (PowerShell):
 
-```bash
-python3 flow_local_agent.py install --server <서버 주소> --token <내 토큰>
+```powershell
+powershell -ExecutionPolicy Bypass -File flow_local_agent_setup.ps1 install --server <서버 주소> --token <내 토큰>
 ```
+
+설치 스크립트는 이 컴퓨터에 Node.js 18 이상이 있으면 그것을 쓰고, 없으면 로컬 에이전트 전용으로 공식 배포본을
+받아 둡니다(nodejs.org, macOS 약 56MB · Windows 약 95MB). 받은 파일은 스크립트에 적힌 체크섬과 같을 때만 쓰고,
+로컬 에이전트의 폴더 안에만 둡니다. 관리자 권한을 묻지 않고, 컴퓨터의 다른 프로그램에는 영향이 없습니다.
+Node.js가 이미 있다면 `node flow_local_agent.js install …`을 바로 실행해도 됩니다.
 
 `install`은 파일을 내 컴퓨터의 Flow Studio 폴더에 복사해 두고, 컴퓨터에 로그인할 때마다 저절로 켜지게 합니다.
 받은 폴더는 설치 뒤에 지워도 됩니다.
@@ -49,7 +54,7 @@ python3 flow_local_agent.py install --server <서버 주소> --token <내 토큰
 |---|---|
 | 창을 열어 둔 동안만 켜기 | `node flow_local_agent.js --server <서버 주소> --token <내 토큰>` |
 | 내 폴더의 글 파일도 답에 쓰기 | 위 명령 끝에 `--folder <폴더 경로>` |
-| 지우기 (설치한 것과 보관한 토큰) | `node flow_local_agent.js uninstall` |
+| 지우기 (설치한 것, 보관한 토큰, 함께 받은 Node.js) | `sh flow_local_agent_setup.sh uninstall` (Windows: 위 PowerShell 명령의 `install …` 자리에 `uninstall`) |
 
 ## 새 버전 받기
 

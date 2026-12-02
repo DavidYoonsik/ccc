@@ -436,7 +436,7 @@ function install(a, server, folders) {
   console.log(`  답할 프로그램: ${Object.keys(programs).map((k) => AGENTS[k]).join(", ") || "없음 (Claude Code나 Gemini CLI를 설치하고 로그인한 뒤 다시 설치해 주세요)"}`);
   console.log(`  연결한 폴더: ${folders.join(", ") || "없음"}`);
   console.log(`  설정과 기록: ${home}`);
-  console.log(`  지우기: node "${kept}" uninstall`);
+  console.log(`  지우기: "${process.execPath}" "${kept}" uninstall`);
 }
 function uninstall(a) {
   const home = homeFolder();
