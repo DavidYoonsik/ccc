@@ -428,7 +428,18 @@ function install(a, server, folders) {
     fs.writeFileSync(plistFile(a.label), plist);
     const target = `gui/${process.getuid()}`;
     spawnSync("/bin/launchctl", ["bootout", `${target}/${a.label}`]);
-    const done = spawnSync("/bin/launchctl", ["bootstrap", target, plistFile(a.label)], { encoding: "utf8" });
+    // An agent installed before is still being taken out for a moment after `bootout` returns,
+    // and putting the new one in meanwhile fails ("Bootstrap failed: 5: Input/output error"):
+    // tried again for some seconds.
+    // So it is waited for until launchd no longer knows it (half a minute at most), and the
+    // putting in is tried again for some seconds after that.
+    for (let i = 0; i < 60 && spawnSync("/bin/launchctl", ["print", `${target}/${a.label}`]).status === 0; i++) spawnSync("/bin/sleep", ["0.5"]);
+    let done;
+    for (let i = 0; i < 20; i++) {
+      done = spawnSync("/bin/launchctl", ["bootstrap", target, plistFile(a.label)], { encoding: "utf8" });
+      if (done.status === 0) break;
+      spawnSync("/bin/sleep", ["0.5"]);
+    }
     if (done.status !== 0) throw new Refused(`자동 실행을 등록하지 못했습니다: ${(done.stderr || done.stdout || "").trim().slice(0, 300)}`);
   }
   console.log("설치했습니다. 이 컴퓨터에 로그인할 때마다 로컬 에이전트가 저절로 켜집니다.");

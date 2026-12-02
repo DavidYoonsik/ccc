@@ -688,7 +688,20 @@ def install(a: argparse.Namespace, server: str, folders: list) -> None:
         }, f)  # fmt: skip
     target = f"gui/{os.getuid()}"
     launchctl("bootout", f"{target}/{a.label}")
-    done = launchctl("bootstrap", target, str(plist))
+    # An agent installed before is still being taken out for a moment after `bootout` returns,
+    # and putting the new one in meanwhile fails ("Bootstrap failed: 5: Input/output error"):
+    # tried again for some seconds.
+    # So it is waited for until launchd no longer knows it (half a minute at most), and the
+    # putting in is tried again for some seconds after that.
+    for _ in range(60):
+        if launchctl("print", f"{target}/{a.label}").returncode != 0:
+            break
+        time.sleep(0.5)
+    for _ in range(20):
+        done = launchctl("bootstrap", target, str(plist))
+        if done.returncode == 0:
+            break
+        time.sleep(0.5)
     if done.returncode != 0:
         sys.exit(f"자동 실행을 등록하지 못했습니다: {(done.stderr or done.stdout).strip()[:300]}")
     print("설치했습니다. 이 컴퓨터에 로그인할 때마다 로컬 에이전트가 저절로 켜집니다.")
