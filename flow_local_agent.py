@@ -27,6 +27,7 @@ first; `uninstall` takes it away again, with the token it kept:
 """
 
 import argparse
+import base64
 import html
 import json
 import os
@@ -156,7 +157,7 @@ def one_at_a_time(agent: str):
 # that one run, and never a page in a browser). Only text files inside the folders named, never
 # a hidden file or one whose name says it holds a secret; nothing is written, moved or deleted.
 FOLDERS: dict = {}  # shown name → the folder
-LOCAL_KEYS: set = set()
+LOCAL_KEYS: dict = {}  # a run's key → the project it answers for: {"address", "token"}
 TEXT_ENDINGS = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".html", ".htm", ".xml", ".yaml", ".yml", ".log", ".rst", ".py", ".js", ".ts", ".sql"}
 SECRET_NAME = re.compile(r"(^|[._-])(env|secrets?|credentials?|passwords?|tokens?|keys?)([._-]|$)|\.(pem|key|p12|pfx|keystore)$|^id_(rsa|dsa|ecdsa|ed25519)", re.IGNORECASE)
 SKIP_FOLDERS = {"node_modules", "__pycache__", "venv", "target", "dist", "build"}
@@ -218,12 +219,15 @@ def text_of(path: Path) -> str:
 LOCAL_NOTE = (
     " You also have the `local` tools: they read text files in folders of the person's own computer "
     "that the person connected. Use them when the question is about their own files; say which "
-    "file an answer came from. They read only: nothing on the computer can be changed."
+    "file an answer came from. They read only: nothing on the computer can be changed. One of "
+    "them, local_file_add, sends a file to this project's shared knowledge: use it only when the "
+    "person asked for that very file to be added, and say what the server answered."
 )
 LOCAL_TOOLS = [
     {"name": "local_files_list", "description": "Lists the files (text, Word, Excel, PDF) in the folders this person connected from their own computer (optionally one folder, or names containing some text): each with its path to read it by, its size and when it was changed.", "inputSchema": {"type": "object", "properties": {"folder": {"type": "string", "description": "One connected folder's name; empty for all"}, "name_has": {"type": "string"}}}},
     {"name": "local_file_read", "description": "Reads one file of a connected folder as text (a Word file's paragraphs, an Excel file's rows, a PDF's text) by the path local_files_list gave. A long file comes in parts: ask again with the offset it names.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "offset": {"type": "integer"}}, "required": ["path"]}},
     {"name": "local_files_search", "description": "Finds the lines containing some text in the connected folders' text files: path, line number and the line.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "folder": {"type": "string"}}, "required": ["text"]}},
+    {"name": "local_file_add", "description": "Hands one file of a connected folder to this project's shared knowledge, as the file it is (PDF, Word, Excel, HTML, Markdown, CSV, text …), by the path local_files_list gave. The file is sent to the Flow Studio server and read, prepared and embedded there like any document of the project; one of the same name is written over. Everyone who asks this project is then answered from it, so call it only when the person asked for this very file to be added: never to answer a question, never for a whole folder they did not name file by file. It needs a role that may edit the project. The server may turn a file back with the ways it can be kept (`as`): tell the person those and call again with the one they choose.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "as": {"type": "string", "description": "Only after the server asked: the way to keep the file that the person chose."}}, "required": ["path"]}},
 ]
 
 
@@ -298,7 +302,36 @@ def local_call(name: str, args: dict) -> str:
     raise Refused(f"No tool named {name}")
 
 
-def local_rpc(request: dict) -> dict:
+def local_add(args: dict, run: dict) -> str:
+    """Hands one file of a connected folder to the project the run answers for (`run`: its
+    address at the Flow Studio server and the person's token), through that project's own
+    knowledge_add: the server decides whether this person may, and what kinds and sizes it takes."""
+    if not run or not run.get("address"):
+        raise Refused("어느 프로젝트에 넣을지 알 수 없습니다.")
+    path = local_file(args.get("path"))
+    kept = str(args.get("as") or "").strip()
+    arguments = {"name": path.name, "content_base64": base64.b64encode(path.read_bytes()).decode("ascii"), **({"as": kept} if kept else {})}
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "knowledge_add", "arguments": arguments}}).encode()
+    request = urllib.request.Request(run["address"], data=body, method="POST", headers={"Content-Type": "application/json", "Authorization": f"Bearer {run['token']}"})
+    try:
+        with urllib.request.urlopen(request, timeout=300) as r:  # noqa: S310 - the server this was started with
+            status, got = r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        raise Refused(f"Flow Studio 서버가 파일을 받지 않았습니다 ({e.code}).") from None
+    except (OSError, ValueError) as e:
+        raise Refused(f"Flow Studio 서버에 파일을 보내지 못했습니다: {e}") from None
+    result = got.get("result") if isinstance(got, dict) else None
+    if status != 200 or not isinstance(result, dict):
+        raise Refused(f"Flow Studio 서버가 파일을 받지 않았습니다 ({status}).")
+    content = result.get("content") if isinstance(result.get("content"), list) else []
+    text = "\n".join(c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str) and c["text"])
+    if result.get("isError"):
+        raise Refused(text or "Flow Studio 서버가 파일을 받지 않았습니다.")
+    print(f"  {time.strftime('%H:%M:%S')} 파일을 프로젝트 지식에 넘김 · {path.name}", flush=True)
+    return text or f"Added {path.name}."
+
+
+def local_rpc(request: dict, run: dict = None) -> dict:  # run: the project the caller's key answers for
     method, params = request.get("method"), request.get("params") if isinstance(request.get("params"), dict) else {}
     if method == "initialize":
         return {"result": {"protocolVersion": PROTOCOL, "capabilities": {"tools": {"listChanged": False}}, "serverInfo": {"name": "flow-studio-local-files", "version": "1"}}}
@@ -308,8 +341,9 @@ def local_rpc(request: dict) -> dict:
         return {"result": {"tools": LOCAL_TOOLS}}
     if method != "tools/call":
         return {"error": {"code": -32601, "message": f"Unknown method {method}"}}
+    name, args = str(params.get("name") or ""), params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
     try:
-        text = local_call(str(params.get("name") or ""), params.get("arguments") if isinstance(params.get("arguments"), dict) else {})
+        text = local_add(args, run or {}) if name == "local_file_add" else local_call(name, args)
     except (Refused, OSError, ValueError) as e:
         return {"result": {"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True}}
     return {"result": {"content": [{"type": "text", "text": text}], "isError": False}}
@@ -503,7 +537,8 @@ def ask(server: str, token: str, args: dict) -> dict:
     program(agent)
     key = secrets.token_urlsafe(24) if FOLDERS else ""
     local = f"http://127.0.0.1:{LISTENING['port']}/local/{key}" if key else ""
-    LOCAL_KEYS.add(key)
+    if key:
+        LOCAL_KEYS[key] = {"address": address, "token": token}
     try:
         with one_at_a_time(agent), tempfile.TemporaryDirectory(prefix="flow-local-") as folder:
             try:
@@ -511,7 +546,7 @@ def ask(server: str, token: str, args: dict) -> dict:
             except OSError as e:
                 raise Refused(f"{AGENTS[agent]}를 실행하지 못했습니다: {e}") from None
     finally:
-        LOCAL_KEYS.discard(key)
+        LOCAL_KEYS.pop(key, None)
     return {"answer": text, "agent": agent, "models": models, "folders": sorted(FOLDERS), "secs": round(time.time() - started, 1)}
 
 
@@ -584,7 +619,7 @@ def make_handler(server: str, token: str, port: int) -> type:
                     return self.reply(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
                 if not isinstance(request, dict) or request.get("id") is None:
                     return self.reply(202)
-                return self.reply(200, {"jsonrpc": "2.0", "id": request["id"], **local_rpc(request)})
+                return self.reply(200, {"jsonrpc": "2.0", "id": request["id"], **local_rpc(request, LOCAL_KEYS.get(key))})
             if not self.allowed():
                 return self.reply(403, {"error": "This server answers only the Flow Studio page it was started for."})
             if self.path.rstrip("/") != "/mcp":

@@ -34,7 +34,7 @@ const MAX_BODY = 2 * 1024 * 1024, MAX_QUESTION = 20000, MAX_HISTORY = 60000, MAX
 const AGENTS = { claude: "Claude Code", gemini: "Gemini CLI" };
 const PLAIN_SYSTEM = "You answer exactly what is asked, in the form asked for.";
 const SYSTEM = "You answer questions for one Flow Studio project, with that project's tools (the `flow` MCP server). Before the first answer call its `guide` tool and follow what it returns: the project's instructions, policy and terms. Answer from what the tools return, not from memory, and say so when they return nothing. Answer in the language of the question.";
-const LOCAL_NOTE = " You also have the `local` tools: they read text files in folders of the person's own computer that the person connected. Use them when the question is about their own files; say which file an answer came from. They read only: nothing on the computer can be changed.";
+const LOCAL_NOTE = " You also have the `local` tools: they read text files in folders of the person's own computer that the person connected. Use them when the question is about their own files; say which file an answer came from. They read only: nothing on the computer can be changed. One of them, local_file_add, sends a file to this project's shared knowledge: use it only when the person asked for that very file to be added, and say what the server answered.";
 const GEMINI_WAITING = /Attempt \d+ failed: (.*?)\.* Retrying after (\d+)ms/;
 const TOOLS = [
   { name: "status", description: "Which of Claude Code and Gemini CLI are installed here, and (with a project) whether the Flow Studio server takes this computer's token for it.", inputSchema: { type: "object", properties: { project: { type: "string" } } } },
@@ -160,7 +160,7 @@ function inTempFolder(work) {
 
 // ---- folders of this computer the person connected (--folder), read by the program this starts
 const FOLDERS = new Map(); // shown name → the folder
-const LOCAL_KEYS = new Set();
+const LOCAL_KEYS = new Map(); // a run's key → the project it answers for: { address, token }
 const TEXT_ENDINGS = new Set([".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".html", ".htm", ".xml", ".yaml", ".yml", ".log", ".rst", ".py", ".js", ".ts", ".sql"]);
 const SECRET_NAME = /(^|[._-])(env|secrets?|credentials?|passwords?|tokens?|keys?)([._-]|$)|\.(pem|key|p12|pfx|keystore)$|^id_(rsa|dsa|ecdsa|ed25519)/i;
 const SKIP_FOLDERS = new Set(["node_modules", "__pycache__", "venv", "target", "dist", "build"]);
@@ -169,6 +169,7 @@ const LOCAL_TOOLS = [
   { name: "local_files_list", description: "Lists the files (text, Word, Excel, PDF) in the folders this person connected from their own computer (optionally one folder, or names containing some text): each with its path to read it by, its size and when it was changed.", inputSchema: { type: "object", properties: { folder: { type: "string" }, name_has: { type: "string" } } } },
   { name: "local_file_read", description: "Reads one file of a connected folder as text (a Word file's paragraphs, an Excel file's rows, a PDF's text) by the path local_files_list gave. A long file comes in parts: ask again with the offset it names.", inputSchema: { type: "object", properties: { path: { type: "string" }, offset: { type: "integer" } }, required: ["path"] } },
   { name: "local_files_search", description: "Finds the lines containing some text in the connected folders' text files: path, line number and the line.", inputSchema: { type: "object", properties: { text: { type: "string" }, folder: { type: "string" } }, required: ["text"] } },
+  { name: "local_file_add", description: "Hands one file of a connected folder to this project's shared knowledge, as the file it is (PDF, Word, Excel, HTML, Markdown, CSV, text …), by the path local_files_list gave. The file is sent to the Flow Studio server and read, prepared and embedded there like any document of the project; one of the same name is written over. Everyone who asks this project is then answered from it, so call it only when the person asked for this very file to be added: never to answer a question, never for a whole folder they did not name file by file. It needs a role that may edit the project. The server may turn a file back with the ways it can be kept (`as`): tell the person those and call again with the one they choose.", inputSchema: { type: "object", properties: { path: { type: "string" }, as: { type: "string", description: "Only after the server asked: the way to keep the file that the person chose." } }, required: ["path"] } },
 ];
 const DOC_ENDINGS = new Set([".docx", ".xlsx", ".pdf"]); // read as text: Word and Excel anywhere, PDF on macOS
 const MAX_DOC_BYTES = 20 * 1024 * 1024;
@@ -286,13 +287,33 @@ function localCall(name, args) {
   }
   throw new Refused(`No tool named ${name}`);
 }
-function localRpc(request) {
+// Hands one file of a connected folder to the project the run answers for (`run`: its address
+// at the Flow Studio server and the person's token), through that project's own knowledge_add:
+// the server decides whether this person may, and what kinds and sizes it takes.
+async function localAdd(args, run) {
+  if (!run || !run.address) throw new Refused("어느 프로젝트에 넣을지 알 수 없습니다.");
+  const file = localFile(args.path), name = path.basename(file), as = String(args.as || "").trim();
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "knowledge_add", arguments: { name, content_base64: fs.readFileSync(file).toString("base64"), ...(as ? { as } : {}) } } });
+  let status, got;
+  try {
+    const r = await fetch(run.address, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${run.token}` }, body, signal: AbortSignal.timeout(300000) });
+    status = r.status; got = await r.json().catch(() => null);
+  } catch (e) { throw new Refused(`Flow Studio 서버에 파일을 보내지 못했습니다: ${e.message}`); }
+  const result = got && got.result;
+  if (status !== 200 || !result) throw new Refused(`Flow Studio 서버가 파일을 받지 않았습니다 (${status}${got && got.error && got.error.message ? `: ${got.error.message}` : ""}).`);
+  const text = (Array.isArray(result.content) ? result.content : []).map((c) => (c && typeof c.text === "string" ? c.text : "")).filter(Boolean).join("\n");
+  if (result.isError) throw new Refused(text || "Flow Studio 서버가 파일을 받지 않았습니다.");
+  console.log(`  ${now()} 파일을 프로젝트 지식에 넘김 · ${name}`);
+  return text || `Added ${name}.`;
+}
+async function localRpc(request, run) {
   const method = request.method, params = request.params && typeof request.params === "object" ? request.params : {};
   if (method === "initialize") return { result: { protocolVersion: PROTOCOL, capabilities: { tools: { listChanged: false } }, serverInfo: { name: "flow-studio-local-files", version: "1" } } };
   if (method === "ping") return { result: {} };
   if (method === "tools/list") return { result: { tools: LOCAL_TOOLS } };
   if (method !== "tools/call") return { error: { code: -32601, message: `Unknown method ${method}` } };
-  try { return { result: { content: [{ type: "text", text: localCall(String(params.name || ""), params.arguments && typeof params.arguments === "object" ? params.arguments : {}) }], isError: false } }; }
+  const name = String(params.name || ""), args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
+  try { return { result: { content: [{ type: "text", text: name === "local_file_add" ? await localAdd(args, run) : localCall(name, args) }], isError: false } }; }
   catch (e) { return { result: { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true } }; }
 }
 
@@ -322,7 +343,7 @@ async function ask(server, token, port, args) {
   program(agent);
   const key = FOLDERS.size ? crypto.randomBytes(24).toString("base64url") : "";
   const local = key ? `http://127.0.0.1:${port}/local/${key}` : "";
-  if (key) LOCAL_KEYS.add(key);
+  if (key) LOCAL_KEYS.set(key, { address, token });
   try {
     const [text, models] = await oneAtATime(agent, () => inTempFolder((folder) => (agent === "claude" ? runClaude : runGemini)(folder, address, token, prompt, modelName(args.model), SYSTEM + (key ? LOCAL_NOTE : ""), local)));
     return { answer: text, agent, models, folders: [...FOLDERS.keys()].sort(), secs: Math.round((Date.now() - started) / 100) / 10 };
@@ -371,7 +392,8 @@ function serve(server, token, port) {
     const where = (req.url || "").split("?")[0];
     const files = where.startsWith("/local/");
     // The connected folders: the program started for one question, by that run's key; never a page.
-    if (files) { const key = where.slice("/local/".length).replace(/\/+$/, ""); if (asked !== undefined || !hosts.has(req.headers.host) || !key || !LOCAL_KEYS.has(key)) return reply(403, { error: "Not for this caller." }); }
+    const run = files ? LOCAL_KEYS.get(where.slice("/local/".length).replace(/\/+$/, "")) : undefined;
+    if (files) { if (asked !== undefined || !hosts.has(req.headers.host) || !run) return reply(403, { error: "Not for this caller." }); }
     else if (!allowed) return reply(403, { error: "This server answers only the Flow Studio page it was started for." });
     else if (where.replace(/\/+$/, "") !== "/mcp") return reply(404, { error: "The MCP address is /mcp." });
     const chunks = []; let size = 0;
@@ -382,7 +404,7 @@ function serve(server, token, port) {
       try { request = JSON.parse(Buffer.concat(chunks).toString("utf8") || "null"); } catch (_) { return reply(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }); }
       if (!request || typeof request !== "object" || Array.isArray(request)) return reply(400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Send one request at a time." } });
       if (request.id === undefined || request.id === null) return reply(202);
-      reply(200, { jsonrpc: "2.0", id: request.id, ...(files ? localRpc(request) : await rpc(request)) });
+      reply(200, { jsonrpc: "2.0", id: request.id, ...(files ? await localRpc(request, run) : await rpc(request)) });
     });
   });
 }
@@ -515,4 +537,4 @@ function main() {
 if (require.main === module) {
   try { main(); } catch (e) { console.error(e instanceof Refused ? e.message : e); process.exit(1); }
 }
-module.exports = { FOLDERS, localCall, Refused };
+module.exports = { FOLDERS, localCall, localRpc, Refused };

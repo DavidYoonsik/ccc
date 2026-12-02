@@ -80,6 +80,7 @@ Node.js가 이미 있다면 `node flow_local_agent.js install …`을 바로 실
 |---|---|
 | 창을 열어 둔 동안만 켜기 | `node flow_local_agent.js --server <서버 주소> --token <내 토큰>` |
 | 내 폴더의 글 파일도 답에 쓰기 | 위 명령 끝에 `--folder <폴더 경로>` |
+| 내 폴더의 파일을 프로젝트 지식에 넣기 | 폴더를 연결한 뒤 대화에서 파일을 짚어 "지식에 넣어줘"라고 합니다. pdf, docx, xlsx, html, md, csv 등을 있는 그대로 서버에 보냅니다. 연결한 폴더 밖의 파일과 숨김·비밀 파일은 보내지 않고, 프로젝트를 고칠 수 있는 사람만 됩니다 |
 | 지우기 (설치한 것, 보관한 토큰, 함께 받은 Node.js) | `sh flow_local_agent_setup.sh uninstall` (Windows: 위 PowerShell 명령의 `install …` 자리에 `uninstall`) |
 
 ## 새 버전 받기
