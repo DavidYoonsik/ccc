@@ -12,6 +12,12 @@
 # FLOW_LOCAL_AGENT_OWN_NODE=1 uses the agent's own even so; FLOW_NODE_DIST names another place
 # that serves the same files (a mirror inside the company).
 #
+# The agent answers with Claude Code or Gemini CLI. On a computer that has neither, Claude Code
+# is installed with Anthropic's own installer (https://claude.ai/install.ps1, for this person
+# alone), and a Claude Code that is not signed in is signed in here, in the browser. `uninstall`
+# leaves Claude Code where it is. FLOW_LOCAL_AGENT_NO_CLAUDE=1 leaves all of this out;
+# FLOW_CLAUDE_INSTALL names another place that serves the installer.
+#
 # Kept in plain ASCII: Windows PowerShell reads a file without a byte-order mark in the
 # computer's own code page.
 
@@ -68,6 +74,52 @@ function Find-FlowNode([string]$Own, [string]$Work, [switch]$Quiet) {
   return $Own
 }
 
+function Find-FlowClaude {
+  # Where Claude Code is on this computer (as the agent looks for it). "" when it is not.
+  if ($env:FLOW_CLAUDE_CLI -and (Test-Path $env:FLOW_CLAUDE_CLI)) { return $env:FLOW_CLAUDE_CLI }
+  $found = Get-Command claude -ErrorAction SilentlyContinue
+  if ($found) { return $found.Source }
+  $usual = Join-Path $env:USERPROFILE ".local\bin\claude.exe"
+  if (Test-Path $usual) { return $usual }
+  return ""
+}
+
+function Initialize-FlowCli([string]$Work) {
+  # The program that answers, made ready before the agent starts: a computer with neither
+  # Claude Code nor Gemini CLI gets Claude Code (the Claude desktop app is not it), with
+  # Anthropic's own installer, and a Claude Code that is not signed in is signed in here, in
+  # the browser. Nothing of this stops the setup: what could not be done is said.
+  if ($env:FLOW_LOCAL_AGENT_NO_CLAUDE) { return }
+  $from = $env:FLOW_CLAUDE_INSTALL
+  if (-not $from) { $from = "https://claude.ai/install.ps1" }
+  $claude = Find-FlowClaude
+  if (-not $claude) {
+    if (Get-Command gemini -ErrorAction SilentlyContinue) { return }
+    Write-Host "Flow Studio: this computer has no Claude Code (the claude program; the Claude desktop app is a different program). Installing it with Anthropic's installer: $from"
+    try {
+      $installer = Join-Path $Work "claude-install.ps1"
+      Invoke-WebRequest -UseBasicParsing -Uri $from -OutFile $installer
+      & powershell -NoProfile -ExecutionPolicy Bypass -File $installer
+    } catch { Write-Host "Flow Studio: the installer did not run ($($_.Exception.Message))" }
+    $claude = Find-FlowClaude
+    if (-not $claude) {
+      Write-Host "Flow Studio: Claude Code could not be installed. The local agent is installed all the same. Install it yourself later, in PowerShell:  irm $from | iex   (Claude Code on Windows also needs Git for Windows.)"
+      return
+    }
+    Write-Host "Flow Studio: installed Claude Code: $claude"
+  }
+  $said = ""
+  try { $said = (& $claude auth status 2>$null | Out-String) } catch { }
+  if ($said -match '"loggedIn":\s*true') { return }
+  if ($said -notmatch '"loggedIn":\s*false') {
+    Write-Host "Flow Studio: could not tell whether Claude Code is signed in. If no answer comes, open claude once in a terminal and sign in."
+    return
+  }
+  Write-Host "Flow Studio: signing in to Claude Code. When the browser opens, sign in with the Claude account that has the subscription."
+  try { & $claude auth login } catch { }
+  if ($LASTEXITCODE -ne 0) { Write-Host "Flow Studio: the sign-in was not finished. The local agent is installed all the same. Sign in later with:  `"$claude`" auth login" }
+}
+
 function Invoke-FlowLocalAgentSetup([string[]]$Given, [string]$Beside) {
   $ProgressPreference = "SilentlyContinue"
   try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -109,6 +161,7 @@ function Invoke-FlowLocalAgentSetup([string[]]$Given, [string]$Beside) {
       Write-Host "Flow Studio: --server <the Flow Studio address> is needed."
       return
     }
+    Initialize-FlowCli -Work $work
     & $node $agent @Given
   } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue

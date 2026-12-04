@@ -12,6 +12,13 @@
 # A Node.js 18 or later already on this computer is used as it is and nothing is fetched.
 # FLOW_LOCAL_AGENT_OWN_NODE=1 uses the agent's own even so; FLOW_NODE_DIST names another place
 # that serves the same files (a mirror inside the company).
+#
+# The agent answers with Claude Code or Gemini CLI. On a computer that has neither, Claude Code
+# is installed with Anthropic's own installer (https://claude.ai/install.sh, into the person's
+# own folder, no password), and a Claude Code that is not signed in is signed in here, in the
+# browser. `uninstall` leaves Claude Code where it is: it is the person's program, not the
+# agent's. FLOW_LOCAL_AGENT_NO_CLAUDE=1 leaves all of this out; FLOW_CLAUDE_INSTALL names
+# another place that serves the installer.
 set -eu
 
 NODE_VERSION="v26.13.1"
@@ -65,7 +72,68 @@ main() {
     echo "--server <Flow Studio 주소> 가 필요합니다." >&2
     return 1
   fi
+  ready_cli || true
   if [ "$kind" = "js" ]; then "$node" "$agent" "$@"; else python3 "$agent" "$@"; fi
+}
+
+# Sets `claude`: where Claude Code is on this computer (as the agent looks for it).
+find_claude() {
+  if [ -n "${FLOW_CLAUDE_CLI:-}" ] && [ -x "$FLOW_CLAUDE_CLI" ]; then claude="$FLOW_CLAUDE_CLI"; return 0; fi
+  if command -v claude >/dev/null 2>&1; then claude="$(command -v claude)"; return 0; fi
+  if [ -x "$HOME/.local/bin/claude" ]; then claude="$HOME/.local/bin/claude"; return 0; fi
+  return 1
+}
+
+# Whether Claude Code is signed in: 0 yes, 1 no, 2 could not be told (an older Claude Code, or
+# one that did not answer in 20 seconds).
+signed_in() {
+  "$claude" auth status </dev/null >"$work/auth.txt" 2>/dev/null &
+  pid=$!; n=0
+  while kill -0 "$pid" 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -gt 20 ]; then kill "$pid" 2>/dev/null || true; return 2; fi
+    sleep 1
+  done
+  ended=0; wait "$pid" || ended=$?
+  if grep -q '"loggedIn": *false' "$work/auth.txt"; then return 1; fi
+  if [ "$ended" = 0 ] && grep -q '"loggedIn": *true' "$work/auth.txt"; then return 0; fi
+  return 2
+}
+
+# The program that answers, made ready before the agent starts: a computer with neither Claude
+# Code nor Gemini CLI gets Claude Code (the Claude desktop app is not it), and a Claude Code
+# that is not signed in is signed in here, in the browser. Nothing of this stops the setup: what
+# could not be done is said, with the command to do it by hand.
+ready_cli() {
+  [ -z "${FLOW_LOCAL_AGENT_NO_CLAUDE:-}" ] || return 0
+  from="${FLOW_CLAUDE_INSTALL:-https://claude.ai/install.sh}"
+  by_hand="  curl -fsSL $from | bash"
+  if ! find_claude; then
+    # Gemini CLI answers on a computer that has it.
+    if command -v gemini >/dev/null 2>&1; then return 0; fi
+    echo "이 컴퓨터에 Claude Code(claude 프로그램)가 없어 설치합니다. Claude 데스크톱 앱과는 다른 프로그램입니다."
+    echo "Anthropic의 공식 설치 프로그램을 받습니다: $from"
+    if ! curl -fsSL "$from" -o "$work/claude-install.sh" || ! bash "$work/claude-install.sh" </dev/null || ! find_claude; then
+      echo "Claude Code를 설치하지 못했습니다. 로컬 에이전트는 그대로 설치합니다. 나중에 터미널에서 직접 설치해 주세요:" >&2
+      echo "$by_hand" >&2
+      return 0
+    fi
+    echo "Claude Code를 설치했습니다: $claude"
+  fi
+  state=0; signed_in || state=$?
+  [ "$state" = 0 ] && return 0
+  if [ "$state" = 2 ]; then
+    echo "Claude Code에 로그인되어 있는지 확인하지 못했습니다. 답이 나오지 않으면 터미널에서 claude 를 한 번 열어 로그인해 주세요."
+    return 0
+  fi
+  # Signing in asks in the browser and waits here: it needs the terminal, which a script
+  # read from a pipe (curl ... | sh) does not have on its input.
+  if ( : </dev/tty ) 2>/dev/null; then
+    echo "Claude Code에 로그인합니다. 브라우저가 열리면 구독이 있는 Claude 계정으로 로그인해 주세요."
+    if "$claude" auth login </dev/tty; then echo "로그인했습니다."; return 0; fi
+  fi
+  echo "Claude Code 로그인을 마치지 못했습니다. 로컬 에이전트는 그대로 설치합니다. 터미널에서 아래를 실행해 로그인해 주세요:" >&2
+  echo "  \"$claude\" auth login" >&2
 }
 
 # 18 or later, and it runs.
